@@ -140,9 +140,6 @@ def parse_arguments():
     common.add_argument("--ud_fill", action='store_true', default=False,
                         help="Uplink exactly --ud_size bytes of repeating '1234567890' (150 if --ud_size is 0), "
                              "no other data; implies --upload")
-    common.add_argument("--no_ack", action='store_true', default=False,
-                        help="Don't wait for an uplink ACK on 0xF060/0xF061; use only with dongle firmware "
-                             "that never sends one")
     # Downlink
     common.add_argument("--dl", action='store_true', default=False,
                         help="Read downlink data (0xEC60) in a background thread")
@@ -1066,7 +1063,7 @@ def ntn_status_loop(ntn_dongle, args, lora_conf):
                         if not response:
                             break
                     logger.info(f'response: {response}')
-                    if response and not args.no_ack:
+                    if response:
                         while True:
                             data_len = ntn_dongle.read_register(0xF060)
                             if data_len != 0:
@@ -1144,7 +1141,7 @@ def ntn_status_loop(ntn_dongle, args, lora_conf):
                             if not response:
                                 break
                         logger.info(f'response: {response}')
-                        if response and not args.no_ack:
+                        if response:
                             while True:
                                 data_len = ntn_dongle.read_register(0xF060)
                                 if data_len != 0:
