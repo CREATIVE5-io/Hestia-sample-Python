@@ -102,7 +102,7 @@ Used with `--ntn_config` to write network parameters to the device (one-shot, ex
 | `--ntn_query_once` | With `--ntn_query`: run the queries once (skipping the device setup flow) and exit | `False` |
 | `--mobuf_clear` | Clear the LEO auto-MO queue (bare `MOBUF`); runs before `--mobuf` | `False` |
 | `--mobuf` | Append payload(s) to the auto-MO queue (`MOBUF <text>`, NVS-persisted, sent on each LEO pass) | `None` |
-| `--mocount` | Auto-MO sends per pass (`MOCOUNT <N>`, `0`..`100`, `0` = firmware default 5) | `None` |
+| `--mocount` | How many times each queued payload (`--mobuf`) is sent during a LEO pass, 5 s apart, before it is removed from the queue and the next one is sent. `1`..`100`, or `0` for the firmware default (5). Saved on the dongle (`MOCOUNT <N>`) | `None` |
 
 `--ntn_query` fields follow `doc/NTN_STATUS_SPEC.md` §3; `NCHECK`'s bitmap is also expanded into named flags (`module_ready`, `sim_ready`, `provider_resolved`, `gnss_fix_valid`, `tle_valid`, `ntn_registered`, `socket_open`, `mo_queue_pending`).
 

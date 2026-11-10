@@ -210,7 +210,10 @@ def parse_arguments():
                         help="Append payload(s) to the auto-MO queue (MOBUF <text>, NVS-persisted, sent on "
                              "each LEO pass); runs before the status loop / --ntn_query_once")
     nordic.add_argument("--mocount", type=int, default=None, metavar='N',
-                        help=f"Set auto-MO sends per pass (MOCOUNT <N>, 0..{MOCOUNT_MAX}, 0 = firmware default 5)")
+                        help=f"LEO: how many times each queued payload (--mobuf) is sent during a satellite pass, "
+                             f"5 s apart, before it is removed from the queue and the next one is sent. "
+                             f"N = 1..{MOCOUNT_MAX}, or 0 to go back to the firmware default (5). "
+                             f"Saved on the dongle (MOCOUNT <N>)")
     lora_g = parser.add_argument_group(
         "LoRa (A2 hardware)",
         "LoRa module config and key provisioning; settings and keys are read from lora.ini.\n"
