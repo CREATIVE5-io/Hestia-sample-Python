@@ -58,7 +58,8 @@ python ntn_modbus_master_sample.py [options]
 | `--type` | Protocol mode: `NIDD` or `UDP` | `UDP` |
 | `--port` | Serial port | `/dev/ttyUSB0` |
 | `--upload` | Enable uplink data transmission | `False` |
-| `--ud_type` | Upload data type: `signal`, `gps`, `uav`, or `all` (`all` = signal+gps; `uav` must be selected explicitly) | `all` |
+| `--ud_type` | Upload data type: `signal`, `gps`, `uav`, `env`, or `all` (`all` = signal+gps; `uav`/`env` must be selected explicitly) | `all` |
+| `--env_id` | With `--ud_type env`: Modbus slave ID of the 3-in-1 env sensor connected to Hestia RS485 port 2 (must differ from the dongle's ID 1) | `128` |
 | `--ud_data` | Raw upload data string sent as-is; overrides `--ud_type`, implies `--upload` | `None` |
 | `--uav_data` | JSON object overriding individual `uav` fields; unspecified fields use sample defaults | `None` |
 | `--ud_size` | Pad upload payload to this many bytes with repeating `1234567890` fill (`0` = no padding) | `0` |
@@ -123,6 +124,25 @@ Require `lora.ini` in the same directory. Auto-created with defaults if missing.
 | `--lora_node_cleanup` | Wipe all 16 private key slots and OTAA EUI entries | `False` |
 | `--lora_pubkey_setup` | Write public key from `lora.ini` to device | `False` |
 | `--lora_pubkey_cleanup` | Wipe public key | `False` |
+
+### Environment Sensor Uplink (`--ud_type env`)
+
+Reads the C5 3-in-1 environment sensor (temperature / humidity / lux) and uplinks it each status loop iteration.
+
+Wiring: host → USB-to-RS485 → Hestia RS485 port 1 → Hestia RS485 port 2 → 3-in-1 sensor. Hestia's two RS485 ports share one bus, so the sensor is reached on the same serial port: give it a Modbus slave ID different from the dongle (ID 1) and pass it with `--env_id` (default `128`). The sensor stays at its fixed 9600 8N1; the script switches the port from 115200 to 9600 just for the sensor read and back again.
+
+| Register | Field | Scale |
+|---|---|---|
+| `0x21` | temp | s16 × 0.01 °C |
+| `0x22` | hum | u16 × 0.01 %RH |
+| `0x23` | lux | u16 × 2 lux |
+| `0x24` | status | raw (logged, warning if non-zero) |
+
+Payload: `{"temp": 27.6, "hum": 47.3, "lux": 422}`. If the read fails or a value is out of range, that iteration's env uplink is skipped.
+
+```bash
+python ntn_modbus_master_sample.py --port /dev/ttyUSB0 --upload --ud_type env --env_id 128 --interval 60
+```
 
 ### UAV Uplink Payload (`--ud_type uav`)
 

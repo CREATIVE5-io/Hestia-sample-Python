@@ -35,6 +35,21 @@ UAV_DEFAULTS = {
     'bat_current_cA': 865, 'gps_fix_type': 4, 'mission_pct': 56,
 }
 
+# === C5 3-in-1 environment sensor (--ud_type env) ===
+# Wiring: host -> USB/RS485 -> Hestia RS485 port 1 -> Hestia RS485 port 2 -> sensor. Hestia's two ports
+# share one RS485 bus (no baud conversion), so the sensor is addressed by its own slave ID (--env_id, must
+# differ from the dongle's ID 1) at its own fixed 9600 8N1, while the dongle runs at 115200: the serial
+# port is switched to 9600 only for the sensor request. Holding registers (fCode 3), mirrors env-thl-sample-python/env_3n1_sensor_sample.py:
+#   name: (address, signed, scale, valid raw range or None)
+ENV_3N1_REGS = {
+    'temp':       (0x21, True,  0.01, (-4000, 12500)),  # degC
+    'hum':        (0x22, False, 0.01, (0, 10000)),      # %RH
+    'lux':        (0x23, False, 2,    None),            # lux
+    'status_3n1': (0x24, False, 1,    None),            # raw
+}
+ENV_3N1_DEFAULT_ID = 128
+ENV_3N1_BAUDRATE = 9600
+
 # === nRF9151 status query commands (NTN_STATUS_SPEC.md §3, plus NEXTPASS/MOBUF/SIB32 from LEO_VERSION_OPERATION.md §8.2) ===
 # Command -> reply field names, in reply order ('!<CMD>: f1,f2,...\r\n\r\nOK\r\n').
 # None = reply body kept whole as {'raw': body} (SIB32 ephemeris content may itself contain commas).
@@ -81,6 +96,8 @@ examples:
     %(prog)s --port /dev/ttyUSB0
   Status loop + uplink of signal/GPS data + downlink thread, every 60 s:
     %(prog)s --port /dev/ttyUSB0 --upload --dl --interval 60
+  Uplink the 3-in-1 env sensor (temp/hum/lux, slave ID 128 on Hestia RS485 port 2) every 60 s:
+    %(prog)s --port /dev/ttyUSB0 --upload --ud_type env --env_id 128 --interval 60
   Uplink a UAV telemetry sample, overriding one field:
     %(prog)s --port /dev/ttyUSB0 --upload --ud_type uav --uav_data '{"mode_id":3}'
   Write UDP network params (UDP firmware only; replug the dongle afterwards):
@@ -125,9 +142,13 @@ def parse_arguments():
     # Uplink
     common.add_argument("--upload", action='store_true', default=False,
                         help="Uplink data each status loop iteration; content chosen by --ud_type")
-    common.add_argument("--ud_type", type=str, choices=['signal', 'gps', 'uav', 'all'], default='all',
+    common.add_argument("--ud_type", type=str, choices=['signal', 'gps', 'uav', 'env', 'all'], default='all',
                         help="With --upload: 'signal'=RSRP/SINR, 'gps'=lat/long, 'uav'=UAV telemetry sample, "
+                             "'env'=3-in-1 env sensor temp/hum/lux (via Hestia RS485 port 2, see --env_id), "
                              "'all'=signal+gps (default: all)")
+    common.add_argument("--env_id", type=int, default=ENV_3N1_DEFAULT_ID, metavar='ID',
+                        help="With --ud_type env: Modbus slave ID of the 3-in-1 env sensor behind Hestia RS485 "
+                             f"port 2; must differ from the dongle's ID 1 (default: {ENV_3N1_DEFAULT_ID})")
     common.add_argument("--uav_data", type=str, default=None, metavar='JSON',
                         help="With --ud_type uav: JSON object overriding uav fields (mode_id, landed_state, "
                              "system_status, lat_e7, lon_e7, rel_alt_dm, heading_deg10, gspeed_dms, "
@@ -985,6 +1006,38 @@ def read_signal_gnss(ntn_dongle):
     }
 
 
+def read_env_3n1(ntn_dongle, env_id):
+    """Read the 3-in-1 env sensor (slave env_id, through Hestia RS485 port 1 -> port 2) on the dongle's bus.
+    Returns {'temp': degC, 'hum': %RH, 'lux': lux, 'status_3n1': raw}, or None on a failed/invalid read."""
+    # Sensor firmware bug: partial reads are not supported, so always read the whole 0x21..0x24 block at once.
+    start = min(a for a, _, _, _ in ENV_3N1_REGS.values())
+    end = max(a for a, _, _, _ in ENV_3N1_REGS.values())
+    ser = ntn_dongle.master._serial
+    with ntn_dongle.lock:
+        # The sensor runs at 9600 on the same bus as the dongle (115200): switch the port for this
+        # request only, with a matching inter-byte timeout (1.5 char times), then restore both.
+        saved = (ser.baudrate, ser.inter_byte_timeout)
+        try:
+            ser.baudrate = ENV_3N1_BAUDRATE
+            ser.inter_byte_timeout = 1.5 * 11.0 / ENV_3N1_BAUDRATE
+            regs = ntn_dongle.master.execute(env_id, cst.READ_HOLDING_REGISTERS, start, end - start + 1)
+        except Exception as e:
+            logger.error(f'Env sensor (ID {env_id}) read failed: {e}')
+            return None
+        finally:
+            ser.baudrate, ser.inter_byte_timeout = saved
+    result = {}
+    for name, (addr, signed, scale, rng) in ENV_3N1_REGS.items():
+        raw = regs[addr - start]
+        if signed:
+            raw = struct.unpack('>h', struct.pack('>H', raw))[0]
+        if rng is not None and not rng[0] <= raw <= rng[1]:
+            logger.error(f'Env sensor {name} out of range: raw={raw}')
+            return None
+        result[name] = round(raw * scale, 2) if scale != 1 else raw
+    return result
+
+
 def ntn_status_loop(ntn_dongle, args, lora_conf):
     """Main status loop: poll NTN status, log signal/GNSS, run --ntn_query, upload telemetry, poll LoRa, then sleep --interval seconds.
     The interval is wall-clock based: sleep time = interval - elapsed work time."""
@@ -1035,12 +1088,22 @@ def ntn_status_loop(ntn_dongle, args, lora_conf):
         logger.info(f"Latitude: {sig_gnss['lat']}")
         logger.info(f"Longitude: {sig_gnss['lon']}")
 
+        do_upload = args.upload or (args.ud_data is not None) or args.ud_fill
+        env = None
+        if do_upload and args.ud_type == 'env' and args.ud_data is None and not args.ud_fill:
+            env = read_env_3n1(ntn_dongle, args.env_id)
+            logger.info('=== 3-in-1 Env Sensor ===')
+            if env:
+                logger.info(f"Temp: {env['temp']} degC, Hum: {env['hum']} %RH, Lux: {env['lux']}, "
+                            f"Status: 0x{env['status_3n1']:04X}")
+                if env['status_3n1']:
+                    logger.warning(f"Env sensor status_3n1 = 0x{env['status_3n1']:04X} (non-zero)")
+
         # nRF9151 status queries (0x9C40); must finish before uplink, which reuses 0xF060/0xF061
         if args.ntn_query:
             logger.info('=== nRF9151 status query ===')
             ntn_query(ntn_dongle, args.ntn_query)
 
-        do_upload = args.upload or (args.ud_data is not None) or args.ud_fill
         # CeresGate: every uplink is prefixed with the IMSI; skip the uplink if it can't be read
         imsi = ceresgate_read_imsi(ntn_dongle) if (args.ceresgate and do_upload) else None
         if net_status and upload_avbl:
@@ -1112,6 +1175,13 @@ def ntn_status_loop(ntn_dongle, args, lora_conf):
                         uav_values = [ts_unix_s] + [uav_fields[f] for f in UAV_FIELD_ORDER]
                         raw_packets.append({'D': [{'mv': ['uav'] + uav_values}]})
 
+                    if args.ud_type == 'env':
+                        # Same fields as the ntn app's env_3n1_sensor packet (c5_3n1_db.env_info_packet)
+                        if env:
+                            raw_packets.append({k: env[k] for k in ('temp', 'hum', 'lux')})
+                        else:
+                            logger.warning('No valid env sensor reading, skipping env uplink')
+
                 if not args.ud_fill:
                     for data in raw_packets:
                         if is_raw:
@@ -1181,6 +1251,9 @@ def main():
         logger.info(f'Logging to file: {args.log_file}')
     logger.info(f'WARNING *** NTN dongle mode: "{args.type}" | interval: {args.interval}s ***')
     NTN_DONGLE_ADDR = 1
+    if args.ud_type == 'env' and not (1 <= args.env_id <= 247 and args.env_id != NTN_DONGLE_ADDR):
+        logger.error(f'--env_id must be 1..247 and differ from the dongle ID {NTN_DONGLE_ADDR}')
+        sys.exit(1)
     lora_conf = LoraConfig()
     try:
         ntn_dongle = ntn_modbus_master(NTN_DONGLE_ADDR, port=args.port, baudrate=115200)
