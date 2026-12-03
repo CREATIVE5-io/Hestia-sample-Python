@@ -138,7 +138,7 @@ Wiring: host → USB-to-RS485 → Hestia RS485 port 1 → Hestia RS485 port 2 �
 | `0x23` | lux | u16 × 2 lux |
 | `0x24` | status | raw (logged, warning if non-zero) |
 
-Payload: `{"temp": 27.6, "hum": 47.3, "lux": 422}`. If the read fails or a value is out of range, that iteration's env uplink is skipped.
+Payload: `{"t": [temp, hum, lux]}`, e.g. `{"t": [23.93, 50.48, 62]}` (°C, %RH, lux). If the read fails or a value is out of range, that iteration's env uplink is skipped.
 
 ```bash
 python ntn_modbus_master_sample.py --port /dev/ttyUSB0 --upload --ud_type env --env_id 128 --interval 60

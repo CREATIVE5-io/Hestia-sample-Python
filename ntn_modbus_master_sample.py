@@ -1176,9 +1176,9 @@ def ntn_status_loop(ntn_dongle, args, lora_conf):
                         raw_packets.append({'D': [{'mv': ['uav'] + uav_values}]})
 
                     if args.ud_type == 'env':
-                        # Same fields as the ntn app's env_3n1_sensor packet (c5_3n1_db.env_info_packet)
+                        # {'t': [temp degC, hum %RH, lux]}
                         if env:
-                            raw_packets.append({k: env[k] for k in ('temp', 'hum', 'lux')})
+                            raw_packets.append({'t': [env['temp'], env['hum'], env['lux']]})
                         else:
                             logger.warning('No valid env sensor reading, skipping env uplink')
 
